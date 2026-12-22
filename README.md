@@ -177,13 +177,15 @@ Create the production client bundle:
 npm run build
 ```
 
-Run the API with `npm run start -w server`. Deploy `client/dist` to a static host and the API to a Node.js host. Configure `DATABASE_URL`, `JWT_SECRET`, and `CLIENT_ORIGIN` in the API environment. Set `VITE_API_URL` to the deployed API `/api` base before building the client. Apply committed migrations in production with:
+Run the API with `npm run start -w server`. The repository includes a Vercel Services setup in `vercel.json`: the `client` Vite service serves the website, and the `server` Express service receives public API requests under `/api`. The client uses `/api` in production and `http://localhost:4000/api` in local Vite development. No service binding is needed because the browser calls the public API route directly and the API does not call another service.
+
+For Vercel, import the repository as one project with the repository root as the project root. Add `DATABASE_URL` and a unique `JWT_SECRET` (at least 32 characters) as project environment variables for the environments you deploy. You do not need to set `VITE_API_URL` for the Vercel deployment. The database must be hosted and reachable from Vercel; apply committed migrations in production with:
 
 ```powershell
 npx prisma migrate deploy --schema server/prisma/schema.prisma
 ```
 
-Use HTTPS and replace the seeded demo credentials before public deployment.
+Use HTTPS and replace the seeded demo credentials before public deployment. To run the multi-service configuration locally, install the Vercel CLI and run `vercel dev` from the repository root.
 
 ## Current limitations
 
