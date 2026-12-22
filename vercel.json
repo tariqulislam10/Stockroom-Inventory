@@ -13,7 +13,7 @@
   },
   "rewrites": [
     {
-      "source": "/api/(.*)",
+      "source": "/(.*)",
       "destination": {
         "service": "server"
       }
@@ -26,6 +26,6 @@
     }
   ]
 }
-   - the **bindings** you added, i.e. which service calls which.
-
-   Ask about anything you had to guess rather than assuming it.
+   "bindings": [
+  { "type": "service", "service": "inventory", "format": "url", "env": "INVENTORY_URL" }
+]
