@@ -1,0 +1,192 @@
+# Stockroom Inventory
+
+A responsive inventory and sales management app for small teams. Stockroom combines a React web client with an Express API, PostgreSQL, and Prisma.
+
+## Features
+
+- JWT sign-in with `ADMIN`, `USER`, and `VENDOR` roles
+- Admin, vendor, and read-only user access rules
+- Dashboard metrics, sales activity, stock levels, and low-stock alerts
+- Product and category management
+- Admin-only customer management; customer selection remains available during checkout
+- Stock-in and stock-out records
+- Sales checkout with line items, payment, and stock movement recorded in a transaction
+- Payment ledger
+- CSV, Excel, and PDF sales reports
+- Admin team and role management, including enabling and disabling accounts
+- Search suggestions across available records; use arrow keys and Enter to select, or press Ctrl+K (⌘K on macOS) to focus search
+- Light and dark themes; the selected theme is saved in browser storage
+- Responsive layouts for desktop, tablet, and mobile
+
+## Technology
+
+### Client
+
+- React 18 and Vite 6
+- Tailwind CSS 4 with the official Vite plugin
+- Lucide React icons
+- Small custom CSS styles for charts, report illustrations, and component details
+
+### API and data
+
+- Node.js and Express 4
+- PostgreSQL and Prisma ORM 6.19.3
+- Zod validation, bcrypt password hashing, JWT access tokens, Helmet, CORS, and rate limiting
+- ExcelJS and PDFKit report generation
+
+## Project structure
+
+```text
+stockroom/
+├── client/
+│   ├── src/
+│   │   ├── api.js                 # API requests and bearer token
+│   │   ├── App.jsx                # Screens, search, theme, and interactions
+│   │   ├── main.jsx               # React entry point
+│   │   └── styles.css             # Tailwind import, tokens, and custom visuals
+│   ├── .env.example               # Optional API URL override
+│   ├── index.html
+│   ├── package.json
+│   └── vite.config.js             # React and Tailwind Vite plugins
+├── server/
+│   ├── prisma/
+│   │   ├── migrations/            # Existing PostgreSQL migrations
+│   │   ├── schema.prisma
+│   │   └── seed.js                # Development demo accounts and records
+│   ├── src/
+│   │   ├── middleware/auth.js     # JWT authentication and role checks
+│   │   ├── routes/api.js          # Auth, inventory, sales, and reports API
+│   │   ├── db.js                  # Prisma client
+│   │   └── index.js               # Express app and middleware
+│   ├── .env.example
+│   └── package.json
+├── .env.example
+├── .gitignore
+├── package-lock.json
+└── package.json
+```
+
+## Requirements
+
+- Node.js 20 or later
+- npm 10 or later
+- PostgreSQL 14 or later
+
+## Local setup
+
+1. Create a PostgreSQL database named `inventory_db` (or update `DATABASE_URL` to your database name).
+2. From the project root, install dependencies:
+
+   ```powershell
+   npm install
+   ```
+
+3. Copy `server/.env.example` to `server/.env`. Set `DATABASE_URL` to your PostgreSQL username, password, host, port, and database. Set `JWT_SECRET` to a unique random secret of at least 32 characters. For example, generate one with:
+
+   ```powershell
+   node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+   ```
+
+   Keep `server/.env` private and out of version control. If your PostgreSQL password contains URL-reserved characters, URL-encode them in `DATABASE_URL`.
+
+4. Generate Prisma Client, apply the existing migration, and load development sample data:
+
+   ```powershell
+   npm run db:generate -w server
+   npm run db:migrate -w server
+   npm run db:seed -w server
+   ```
+
+5. Start the API and client from the project root:
+
+   ```powershell
+   npm run dev
+   ```
+
+6. Open [http://localhost:5173](http://localhost:5173). The API listens on port `4000` by default.
+
+The client defaults to `http://localhost:4000/api`. To change it, copy `client/.env.example` to `client/.env` and set `VITE_API_URL`. `PORT`, `CLIENT_ORIGIN`, and `JWT_EXPIRES_IN` are optional server settings.
+
+## Development accounts
+
+The seed script creates these local demo accounts with the development password shown below. Change or remove these accounts before deploying publicly.
+
+| Role   | Email                  | Password       |
+| ------ | ---------------------- | -------------- |
+| Admin  | `admin@stockroom.dev`  | `stockroom123` |
+| Vendor | `vendor@stockroom.dev` | `stockroom123` |
+
+Admins can add users from **Team & access**. Users have read-only access. Vendors can manage their own products and categories, record stock movements, and create sales. Customer create, edit, and delete actions are restricted to Admins.
+
+## Role access
+
+| Feature                                                                         | Admin | User      | Vendor                                                           |
+| ------------------------------------------------------------------------------- | ----- | --------- | ---------------------------------------------------------------- |
+| Dashboard, products, categories, stock, sales, payments, reports, notifications | Yes   | Read-only | Yes, scoped to vendor-owned inventory and sales where applicable |
+| Create/edit/delete products and categories                                      | Yes   | No        | Yes, for owned records                                           |
+| Create stock movements and sales                                                | Yes   | No        | Yes                                                              |
+| Manage customers                                                                | Yes   | No        | No                                                               |
+| Manage team members and roles                                                   | Yes   | No        | No                                                               |
+
+## API overview
+
+Except for health, registration, and login, API routes require `Authorization: Bearer <token>`.
+
+| Method                   | Endpoint                  | Access                    | Description                                          |
+| ------------------------ | ------------------------- | ------------------------- | ---------------------------------------------------- |
+| GET                      | `/api/health`             | Public                    | API health check                                     |
+| POST                     | `/api/auth/register`      | Public                    | Create a regular User account                        |
+| POST                     | `/api/auth/login`         | Public                    | Verify credentials and return an access token        |
+| GET                      | `/api/auth/me`            | Signed in                 | Return the current account                           |
+| POST                     | `/api/auth/logout`        | Signed in                 | Client discards the stateless token                  |
+| GET                      | `/api/dashboard`          | Signed in                 | Dashboard metrics and recent activity                |
+| GET, POST, PATCH, DELETE | `/api/products`           | Read; Admin/Vendor write  | Product catalog                                      |
+| GET, POST, PATCH, DELETE | `/api/categories`         | Read; Admin/Vendor write  | Product categories                                   |
+| GET                      | `/api/customers`          | Signed in                 | Customer records used in sales                       |
+| POST, PATCH, DELETE      | `/api/customers`          | Admin                     | Customer management                                  |
+| GET, POST                | `/api/sales`              | Read; Admin/Vendor create | Sales and checkout                                   |
+| GET, POST                | `/api/stock`              | Read; Admin/Vendor create | Stock movement history and adjustments               |
+| GET                      | `/api/payments`           | Signed in                 | Payment ledger                                       |
+| GET                      | `/api/notifications`      | Signed in                 | Current low-stock alerts                             |
+| GET                      | `/api/reports/sales.csv`  | Signed in                 | CSV sales report                                     |
+| GET                      | `/api/reports/sales.xlsx` | Signed in                 | Excel sales report                                   |
+| GET                      | `/api/reports/sales.pdf`  | Signed in                 | PDF sales report                                     |
+| GET, POST, PATCH         | `/api/users`              | Admin                     | List users, add accounts, and update roles or status |
+
+Request bodies are validated with Zod. Registration only creates `USER` accounts; a client cannot choose an elevated role. Passwords are bcrypt-hashed. Access tokens use HS256 and expire after `JWT_EXPIRES_IN` (default `8h`). Logout is stateless: the client deletes its token, which remains valid until expiry. The API returns a JSON `{ "error": "..." }` response for request failures.
+
+## Database
+
+Prisma models are in `server/prisma/schema.prisma`; migrations are in `server/prisma/migrations/`.
+
+- `User` stores identity, password hash, role, and active status.
+- `Product` and `Category` records have an owner.
+- `StockMovement` records inventory adjustments and their actor.
+- `Sale` and `SaleItem` represent checkout transactions.
+- `Payment` stores the payment method and amount for a sale.
+- `Customer` stores optional contact details.
+- `Notification` stores user notifications; low-stock alerts are currently derived from reorder thresholds.
+
+No authentication or UI changes require destructive database changes. Keep the committed migrations intact; use the existing migration workflow when setting up a database.
+
+## Build and deployment
+
+Create the production client bundle:
+
+```powershell
+npm run build
+```
+
+Run the API with `npm run start -w server`. Deploy `client/dist` to a static host and the API to a Node.js host. Configure `DATABASE_URL`, `JWT_SECRET`, and `CLIENT_ORIGIN` in the API environment. Set `VITE_API_URL` to the deployed API `/api` base before building the client. Apply committed migrations in production with:
+
+```powershell
+npx prisma migrate deploy --schema server/prisma/schema.prisma
+```
+
+Use HTTPS and replace the seeded demo credentials before public deployment.
+
+## Current limitations
+
+- Logout removes the token from browser storage; server-side token revocation and refresh-token rotation are not implemented.
+- Low-stock notifications are calculated from product thresholds rather than persisted as notification records.
+- The project does not yet include automated API or component tests.
