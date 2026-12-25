@@ -1,5 +1,8 @@
 <img width="1896" height="915" alt="Screenshot 2026-12-22 183738" src="https://github.com/user-attachments/assets/930a4c05-8b58-441f-8e91-e4ec4b3de0de" />
 
+# Live Website
+https://stockroom-inventory-web.vercel.app
+
 # Stockroom Inventory
 
 A responsive inventory and sales management app for small teams. Stockroom combines a React web client with an Express API, PostgreSQL, and Prisma.
