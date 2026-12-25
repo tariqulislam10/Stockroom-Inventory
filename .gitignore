@@ -1,8 +1,15 @@
 node_modules/
+**/node_modules/
 client/dist/
 .env
+.env.*
+!.env.example
 server/.env
+server/.env.*
+!server/.env.example
 client/.env
-.env.example
+client/.env.*
+!client/.env.example
+.vercel/
 *.log
 coverage/

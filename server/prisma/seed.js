@@ -3,7 +3,11 @@ import bcrypt from "bcryptjs";
 import { PrismaClient } from "@prisma/client";
 
 const prisma = new PrismaClient();
-const passwordHash = await bcrypt.hash("stockroom123", 12);
+const seedPassword = process.env.SEED_PASSWORD || (process.env.NODE_ENV === "production" ? "" : "stockroom123");
+if (seedPassword.length < 12) {
+  throw new Error("Set SEED_PASSWORD to at least 12 characters before seeding production accounts.");
+}
+const passwordHash = await bcrypt.hash(seedPassword, 12);
 const admin = await prisma.user.upsert({
   where: { email: "admin@stockroom.dev" },
   update: {},

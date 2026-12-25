@@ -65,8 +65,9 @@ stockroom/
 │   │   └── index.js               # Express app and middleware
 │   ├── .env.example
 │   └── package.json
-├── .env.example
+├── .env.example                    # Vercel variable reference (no real secrets)
 ├── .gitignore
+├── vercel.json                    # Vite client and Express API services
 ├── package-lock.json
 └── package.json
 ```
@@ -110,7 +111,7 @@ stockroom/
 
 6. Open [http://localhost:5173](http://localhost:5173). The API listens on port `4000` by default.
 
-The client defaults to `http://localhost:4000/api`. To change it, copy `client/.env.example` to `client/.env` and set `VITE_API_URL`. `PORT`, `CLIENT_ORIGIN`, and `JWT_EXPIRES_IN` are optional server settings.
+The browser uses the relative `/api` URL. During local development, the Vite proxy in `client/vite.config.js` forwards `/api` requests to `http://127.0.0.1:4000`, so the browser and API use one origin. Copy `client/.env.example` to `client/.env` only if you need to override `VITE_API_URL`. `PORT`, `CLIENT_ORIGIN`, and `JWT_EXPIRES_IN` are optional server settings.
 
 ## Development accounts
 
@@ -182,15 +183,33 @@ Create the production client bundle:
 npm run build
 ```
 
-Run the API with `npm run start -w server`. The repository includes a Vercel Services setup in `vercel.json`: the `client` Vite service serves the website, and the `server` Express service receives public API requests under `/api`. The client uses `/api` in production and `http://localhost:4000/api` in local Vite development. No service binding is needed because the browser calls the public API route directly and the API does not call another service.
+Run the API with `npm run start -w server`. `vercel.json` configures two services in one Vercel project:
 
-For Vercel, import the repository as one project with the repository root as the project root. Add `DATABASE_URL` and a unique `JWT_SECRET` (at least 32 characters) as project environment variables for the environments you deploy. You do not need to set `VITE_API_URL` for the Vercel deployment. The database must be hosted and reachable from Vercel; apply committed migrations in production with:
+- `client` builds the Vite app into `client/dist` and serves SPA routes from `index.html`.
+- `server` builds Prisma Client and runs the Express API.
+- `/api/*` requests go to the server; other requests go to the client.
+
+No service binding is needed because the browser calls the public `/api` route directly and the API does not call another service. Vercel Services is currently in beta.
+
+### Deploy on Vercel
+
+1. Push the project to GitHub and import it into Vercel as one project. Keep the project root at the repository root; do not set the root directory to `client` or `server` because `vercel.json` defines both services.
+2. Create or connect a hosted PostgreSQL database. A database running on your computer (`localhost`) cannot be reached by Vercel.
+3. Add these project environment variables in Vercel for Production and Preview as needed:
+   - `DATABASE_URL`: the hosted PostgreSQL connection string.
+   - `JWT_SECRET`: a unique random secret with at least 32 characters. Generate one locally with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"` and enter it directly in Vercel.
+   - `JWT_EXPIRES_IN`: optional; defaults to `8h`.
+4. Leave `VITE_API_URL` unset for Vercel. The deployed client uses same-origin `/api` requests, which Vercel routes to the Express service.
+5. Deploy. Vercel builds the Vite client and generates Prisma Client for the server. It does not automatically run database migrations.
+6. Apply the existing migrations once the production `DATABASE_URL` is configured. For example, create or update `server/.env` locally with that URL, then run:
 
 ```powershell
-npx prisma migrate deploy --schema server/prisma/schema.prisma
+npm run db:deploy -w server
 ```
 
-Use HTTPS and replace the seeded demo credentials before public deployment. To run the multi-service configuration locally, install the Vercel CLI and run `vercel dev` from the repository root.
+This uses `prisma migrate deploy` and preserves the committed migration history. Do not use `prisma migrate dev` against production. Keep `server/.env` private. Use HTTPS and replace or remove the seeded demo credentials before public deployment. To run both Vercel services locally, install the Vercel CLI and run `vercel dev` from the repository root.
+
+The migration command creates the schema but does not create accounts. For an initial production Admin and Vendor, set a private `SEED_PASSWORD` of at least 12 characters in the production environment and run `npm run db:seed -w server` once with the production database URL. Remove `SEED_PASSWORD` from Vercel after seeding. The seed script refuses to use the public development password in production.
 
 ## Current limitations
 
