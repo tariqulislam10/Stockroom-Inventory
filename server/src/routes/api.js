@@ -5,10 +5,14 @@ import ExcelJS from "exceljs";
 import PDFDocument from "pdfkit";
 import { z } from "zod";
 import { randomUUID } from "node:crypto";
-import { prisma } from "../db.js";
+import { BigNumber } from "@prisma/orm-postgres/runtime";
+import { and, or } from "@prisma/orm-postgres/orm-client";
+import { orm, prisma } from "../db.js";
+import { jwtExpiresIn, jwtSecret } from "../config.js";
 import { allow, authenticate } from "../middleware/auth.js";
 
 const router = Router();
+const bn = (value) => new BigNumber(value);
 const roles = ["ADMIN", "USER", "VENDOR"];
 const publicUser = (user) => ({
   id: user.id,
@@ -39,15 +43,11 @@ const saleInput = z.object({
     )
     .min(1),
 });
-const json = (value) =>
-  JSON.parse(
-    JSON.stringify(value, (_, item) =>
-      typeof item === "bigint" ? item.toString() : item,
-    ),
-  );
-const scoped = (user) => (user.role === "VENDOR" ? { ownerId: user.id } : {});
-const saleScope = (user) =>
-  user.role === "VENDOR" ? { sellerId: user.id } : {};
+// Vendors see only the records they own; the fragment is skipped otherwise.
+const scopedWith = (user) => (collection) =>
+  user.role === "VENDOR" ? collection.where({ ownerId: user.id }) : undefined;
+const saleScopedWith = (user) => (collection) =>
+  user.role === "VENDOR" ? collection.where({ sellerId: user.id }) : undefined;
 
 router.post("/auth/register", async (req, res) => {
   const parsed = z
@@ -70,13 +70,15 @@ router.post("/auth/register", async (req, res) => {
   const { name, password } = parsed.data;
   const email = parsed.data.email.toLowerCase();
   const passwordHash = await bcrypt.hash(password, 12);
-  const user = await prisma.user.create({
-    data: { name, email, passwordHash, role: "USER" },
-    select: { id: true, name: true, email: true, role: true },
+  const user = await orm.public.User.select("id", "name", "email", "role").create({
+    name,
+    email,
+    passwordHash,
+    role: "USER",
   });
-  const token = jwt.sign({}, process.env.JWT_SECRET, {
+  const token = jwt.sign({}, jwtSecret, {
     subject: user.id,
-    expiresIn: process.env.JWT_EXPIRES_IN || "8h",
+    expiresIn: jwtExpiresIn,
     issuer: "stockroom-api",
     audience: "stockroom-client",
   });
@@ -93,17 +95,17 @@ router.post("/auth/login", async (req, res) => {
     .safeParse(req.body);
   if (!parsed.success)
     return res.status(400).json({ error: "Enter a valid email and password." });
-  const user = await prisma.user.findUnique({
-    where: { email: parsed.data.email.toLowerCase() },
-  });
+  const user = await orm.public.User
+    .where({ email: parsed.data.email.toLowerCase() })
+    .first();
   if (
     !user?.active ||
     !(await bcrypt.compare(parsed.data.password, user.passwordHash))
   )
     return res.status(401).json({ error: "Email or password is incorrect." });
-  const token = jwt.sign({}, process.env.JWT_SECRET, {
+  const token = jwt.sign({}, jwtSecret, {
     subject: user.id,
-    expiresIn: process.env.JWT_EXPIRES_IN || "8h",
+    expiresIn: jwtExpiresIn,
     issuer: "stockroom-api",
     audience: "stockroom-client",
   });
@@ -114,7 +116,6 @@ router.get("/auth/me", (req, res) => res.json({ user: req.user }));
 router.post("/auth/logout", (_req, res) => res.status(204).end());
 
 router.get("/dashboard", async (req, res) => {
-  const where = scoped(req.user);
   const [
     products,
     sales,
@@ -124,40 +125,52 @@ router.get("/dashboard", async (req, res) => {
     movements,
     categoryCounts,
   ] = await Promise.all([
-    prisma.product.count({ where: { ...where, active: true } }),
-    prisma.sale.count({ where: saleScope(req.user) }),
-    prisma.sale.aggregate({
-      where: { status: "PAID", ...saleScope(req.user) },
-      _sum: { total: true },
-    }),
-    prisma.product.findMany({
-      where: { ...where, active: true },
-      orderBy: { stock: "asc" },
-      take: 6,
-      include: { category: true },
-    }),
-    prisma.sale.findMany({
-      where: saleScope(req.user),
-      orderBy: { createdAt: "desc" },
-      take: 6,
-      include: { customer: true, items: true },
-    }),
-    prisma.stockMovement.findMany({
-      where: req.user.role === "VENDOR" ? { actorId: req.user.id } : {},
-      orderBy: { createdAt: "desc" },
-      take: 7,
-      include: { product: true },
-    }),
-    prisma.product.groupBy({
-      by: ["categoryId"],
-      where: { ...where, active: true },
-      _count: { _all: true },
-    }),
+    orm.public.Product
+      .where({ active: true })
+      .with(scopedWith(req.user))
+      .aggregate((a) => ({ count: a.count() }))
+      .then((r) => r.count),
+    orm.public.Sale
+      .with(saleScopedWith(req.user))
+      .aggregate((a) => ({ count: a.count() }))
+      .then((r) => r.count),
+    orm.public.Sale
+      .where({ status: "PAID" })
+      .with(saleScopedWith(req.user))
+      .aggregate((a) => ({ total: a.sum("total") }))
+      .then((r) => Number(r.total ?? 0)),
+    orm.public.Product
+      .where({ active: true })
+      .with(scopedWith(req.user))
+      .include("category")
+      .orderBy((p) => p.stock.asc())
+      .limit(6)
+      .all(),
+    orm.public.Sale
+      .with(saleScopedWith(req.user))
+      .include("customer")
+      .include("items")
+      .orderBy((s) => s.createdAt.desc())
+      .limit(6)
+      .all(),
+    orm.public.StockMovement
+      .with((q) =>
+        req.user.role === "VENDOR" ? q.where({ actorId: req.user.id }) : undefined,
+      )
+      .include("product")
+      .orderBy((m) => m.createdAt.desc())
+      .limit(7)
+      .all(),
+    orm.public.Product
+      .where({ active: true })
+      .with(scopedWith(req.user))
+      .groupBy("categoryId")
+      .aggregate((a) => ({ count: a.count() })),
   ]);
   res.json({
     products,
     sales,
-    revenue: Number(revenue._sum.total || 0),
+    revenue,
     lowStock,
     recentSales,
     movements,
@@ -167,31 +180,37 @@ router.get("/dashboard", async (req, res) => {
 
 router.get("/products", async (req, res) => {
   const q = String(req.query.q || "");
-  const products = await prisma.product.findMany({
-    where: {
-      ...scoped(req.user),
-      active: true,
-      ...(q
-        ? {
-            OR: [
-              { name: { contains: q, mode: "insensitive" } },
-              { sku: { contains: q, mode: "insensitive" } },
-            ],
-          }
-        : {}),
-    },
-    include: { category: true, owner: { select: { name: true } } },
-    orderBy: { updatedAt: "desc" },
-  });
+  const products = await orm.public.Product
+    .where({ active: true })
+    .with(scopedWith(req.user))
+    .with((products_) =>
+      q
+        ? products_.where((p) =>
+            or(p.name.ilike(`%${q}%`), p.sku.ilike(`%${q}%`)),
+          )
+        : undefined,
+    )
+    .include("category")
+    .include("owner", (o) => o.select("name"))
+    .orderBy((p) => p.updatedAt.desc())
+    .all();
   res.json(products);
 });
 router.post("/products", allow("ADMIN", "VENDOR"), async (req, res) => {
   const data = productInput.safeParse(req.body);
   if (!data.success)
     return res.status(400).json({ error: data.error.issues[0].message });
-  const product = await prisma.product.create({
-    data: { ...data.data, ownerId: req.user.id },
-    include: { category: true },
+  const d = data.data;
+  const product = await orm.public.Product.include("category").create({
+    name: d.name,
+    sku: d.sku,
+    price: bn(d.price),
+    cost: bn(d.cost),
+    stock: d.stock,
+    lowStockAt: d.lowStockAt,
+    ownerId: req.user.id,
+    ...(d.description !== undefined ? { description: d.description } : {}),
+    ...(d.categoryId !== undefined ? { categoryId: d.categoryId } : {}),
   });
   res.status(201).json(product);
 });
@@ -199,37 +218,45 @@ router.patch("/products/:id", allow("ADMIN", "VENDOR"), async (req, res) => {
   const data = productInput.omit({ stock: true }).partial().safeParse(req.body);
   if (!data.success)
     return res.status(400).json({ error: data.error.issues[0].message });
-  const found = await prisma.product.findFirst({
-    where: { id: req.params.id, ...scoped(req.user) },
-  });
+  const found = await orm.public.Product
+    .where({ id: req.params.id })
+    .with(scopedWith(req.user))
+    .first();
   if (!found) return res.status(404).json({ error: "Product not found." });
+  const d = data.data;
+  const patch = {};
+  if (d.name !== undefined) patch.name = d.name;
+  if (d.sku !== undefined) patch.sku = d.sku;
+  if (d.description !== undefined) patch.description = d.description;
+  if (d.price !== undefined) patch.price = bn(d.price);
+  if (d.cost !== undefined) patch.cost = bn(d.cost);
+  if (d.stock !== undefined) patch.stock = d.stock;
+  if (d.lowStockAt !== undefined) patch.lowStockAt = d.lowStockAt;
+  if (d.categoryId !== undefined) patch.categoryId = d.categoryId;
   res.json(
-    await prisma.product.update({
-      where: { id: found.id },
-      data: data.data,
-      include: { category: true },
-    }),
+    await orm.public.Product
+      .where({ id: found.id })
+      .include("category")
+      .updateFirst(patch),
   );
 });
 router.delete("/products/:id", allow("ADMIN", "VENDOR"), async (req, res) => {
-  const found = await prisma.product.findFirst({
-    where: { id: req.params.id, ...scoped(req.user) },
-  });
+  const found = await orm.public.Product
+    .where({ id: req.params.id })
+    .with(scopedWith(req.user))
+    .first();
   if (!found) return res.status(404).json({ error: "Product not found." });
-  await prisma.product.update({
-    where: { id: found.id },
-    data: { active: false },
-  });
+  await orm.public.Product.where({ id: found.id }).updateFirst({ active: false });
   res.status(204).end();
 });
 
 router.get("/categories", async (req, res) =>
   res.json(
-    await prisma.category.findMany({
-      where: scoped(req.user),
-      include: { _count: { select: { products: true } } },
-      orderBy: { name: "asc" },
-    }),
+    await orm.public.Category
+      .with(scopedWith(req.user))
+      .include("products", (p) => p.count())
+      .orderBy((c) => c.name.asc())
+      .all(),
   ),
 );
 router.post("/categories", allow("ADMIN", "VENDOR"), async (req, res) => {
@@ -243,15 +270,17 @@ router.post("/categories", allow("ADMIN", "VENDOR"), async (req, res) => {
   res
     .status(201)
     .json(
-      await prisma.category.create({
-        data: { ...parsed.data, ownerId: req.user.id },
+      await orm.public.Category.create({
+        ...parsed.data,
+        ownerId: req.user.id,
       }),
     );
 });
 router.patch("/categories/:id", allow("ADMIN", "VENDOR"), async (req, res) => {
-  const found = await prisma.category.findFirst({
-    where: { id: req.params.id, ...scoped(req.user) },
-  });
+  const found = await orm.public.Category
+    .where({ id: req.params.id })
+    .with(scopedWith(req.user))
+    .first();
   if (!found) return res.status(404).json({ error: "Category not found." });
   const parsed = z
     .object({ name: z.string().trim().min(2) })
@@ -261,27 +290,27 @@ router.patch("/categories/:id", allow("ADMIN", "VENDOR"), async (req, res) => {
       .status(400)
       .json({ error: "Category name must contain at least 2 characters." });
   res.json(
-    await prisma.category.update({
-      where: { id: found.id },
-      data: parsed.data,
-    }),
+    await orm.public.Category
+      .where({ id: found.id })
+      .updateFirst(parsed.data),
   );
 });
 router.delete("/categories/:id", allow("ADMIN", "VENDOR"), async (req, res) => {
-  const found = await prisma.category.findFirst({
-    where: { id: req.params.id, ...scoped(req.user) },
-  });
+  const found = await orm.public.Category
+    .where({ id: req.params.id })
+    .with(scopedWith(req.user))
+    .first();
   if (!found) return res.status(404).json({ error: "Category not found." });
-  await prisma.category.delete({ where: { id: found.id } });
+  await orm.public.Category.where({ id: found.id }).deleteFirst();
   res.status(204).end();
 });
 
 router.get("/customers", async (_req, res) =>
   res.json(
-    await prisma.customer.findMany({
-      orderBy: { createdAt: "desc" },
-      take: 200,
-    }),
+    await orm.public.Customer
+      .orderBy((c) => c.createdAt.desc())
+      .limit(200)
+      .all(),
   ),
 );
 router.post("/customers", allow("ADMIN"), async (req, res) => {
@@ -297,8 +326,10 @@ router.post("/customers", allow("ADMIN"), async (req, res) => {
   res
     .status(201)
     .json(
-      await prisma.customer.create({
-        data: { ...parsed.data, email: parsed.data.email || null },
+      await orm.public.Customer.create({
+        name: parsed.data.name,
+        ...(parsed.data.phone !== undefined ? { phone: parsed.data.phone } : {}),
+        email: parsed.data.email || null,
       }),
     );
 });
@@ -313,35 +344,33 @@ router.patch("/customers/:id", allow("ADMIN"), async (req, res) => {
   if (!parsed.success)
     return res.status(400).json({ error: parsed.error.issues[0].message });
   res.json(
-    await prisma.customer.update({
-      where: { id: req.params.id },
-      data: {
-        ...parsed.data,
+    await orm.public.Customer
+      .where({ id: req.params.id })
+      .updateFirst({
+        ...(parsed.data.name !== undefined ? { name: parsed.data.name } : {}),
+        ...(parsed.data.phone !== undefined ? { phone: parsed.data.phone } : {}),
         ...(parsed.data.email !== undefined
           ? { email: parsed.data.email || null }
           : {}),
-      },
-    }),
+      }),
   );
 });
 router.delete("/customers/:id", allow("ADMIN"), async (req, res) => {
-  await prisma.customer.delete({ where: { id: req.params.id } });
+  await orm.public.Customer.where({ id: req.params.id }).deleteFirst();
   res.status(204).end();
 });
 
 router.get("/sales", async (req, res) =>
   res.json(
-    await prisma.sale.findMany({
-      where: saleScope(req.user),
-      orderBy: { createdAt: "desc" },
-      take: 300,
-      include: {
-        customer: true,
-        seller: { select: { name: true } },
-        items: { include: { product: true } },
-        payment: true,
-      },
-    }),
+    await orm.public.Sale
+      .with(saleScopedWith(req.user))
+      .include("customer")
+      .include("seller", (s) => s.select("name"))
+      .include("items", (items) => items.include("product"))
+      .include("payment")
+      .orderBy((s) => s.createdAt.desc())
+      .limit(300)
+      .all(),
   ),
 );
 router.post("/sales", allow("ADMIN", "VENDOR"), async (req, res) => {
@@ -349,7 +378,7 @@ router.post("/sales", allow("ADMIN", "VENDOR"), async (req, res) => {
   if (!parsed.success)
     return res.status(400).json({ error: parsed.error.issues[0].message });
   try {
-    const result = await prisma.$transaction(async (tx) => {
+    const result = await prisma.transaction(async (tx) => {
       const merged = [
         ...parsed.data.items
           .reduce(
@@ -359,13 +388,11 @@ router.post("/sales", allow("ADMIN", "VENDOR"), async (req, res) => {
           )
           .entries(),
       ].map(([productId, quantity]) => ({ productId, quantity }));
-      const products = await tx.product.findMany({
-        where: {
-          id: { in: merged.map((i) => i.productId) },
-          ...scoped(req.user),
-          active: true,
-        },
-      });
+      const products = await tx.orm.public.Product
+        .where({ active: true })
+        .with(scopedWith(req.user))
+        .with((q) => q.where((p) => p.id.in(merged.map((i) => i.productId))))
+        .all();
       if (products.length !== merged.length)
         throw Object.assign(
           new Error("One or more products are unavailable."),
@@ -384,47 +411,47 @@ router.post("/sales", allow("ADMIN", "VENDOR"), async (req, res) => {
         return {
           ...i,
           unitPrice: p.price,
-          lineTotal: Number(p.price) * i.quantity,
+          lineTotal: bn(Number(p.price) * i.quantity),
         };
       });
-      const subtotal = items.reduce((sum, i) => sum + i.lineTotal, 0);
+      const subtotal = items.reduce((sum, i) => sum + Number(i.lineTotal), 0);
       const total = subtotal + parsed.data.tax;
       const number = `S-${randomUUID().slice(0, 8).toUpperCase()}`;
-      const sale = await tx.sale.create({
-        data: {
+      const sale = await tx.orm.public.Sale
+        .include("items")
+        .create({
           number,
           status: "PAID",
-          subtotal,
-          tax: parsed.data.tax,
-          total,
+          subtotal: bn(subtotal),
+          tax: bn(parsed.data.tax),
+          total: bn(total),
           customerId: parsed.data.customerId || null,
           sellerId: req.user.id,
-          items: { create: items },
-        },
-        include: { items: true },
-      });
-      for (const item of merged) {
-        const update = await tx.product.updateMany({
-          where: { id: item.productId, stock: { gte: item.quantity } },
-          data: { stock: { decrement: item.quantity } },
+          items: (v) => v.create(items),
         });
-        if (update.count !== 1)
+      for (const item of merged) {
+        const updated = await tx.orm.public.Product
+          .where((p) => and(p.id.eq(item.productId), p.stock.gte(item.quantity)))
+          .updateAndCount((p, { fns }) => ({
+            stock: fns.raw`${p.stock} - ${item.quantity}`.returns("pg/int4@1"),
+          }));
+        if (updated !== 1)
           throw Object.assign(
             new Error("Stock changed during checkout. Please retry the sale."),
             { status: 409 },
           );
-        await tx.stockMovement.create({
-          data: {
-            type: "OUT",
-            quantity: item.quantity,
-            note: `Sale ${sale.number}`,
-            productId: item.productId,
-            actorId: req.user.id,
-          },
+        await tx.orm.public.StockMovement.create({
+          type: "OUT",
+          quantity: item.quantity,
+          note: `Sale ${sale.number}`,
+          productId: item.productId,
+          actorId: req.user.id,
         });
       }
-      await tx.payment.create({
-        data: { saleId: sale.id, amount: total, method: parsed.data.method },
+      await tx.orm.public.Payment.create({
+        saleId: sale.id,
+        amount: bn(total),
+        method: parsed.data.method,
       });
       return sale;
     });
@@ -440,12 +467,15 @@ router.post("/sales", allow("ADMIN", "VENDOR"), async (req, res) => {
 
 router.get("/stock", async (req, res) =>
   res.json(
-    await prisma.stockMovement.findMany({
-      where: req.user.role === "VENDOR" ? { actorId: req.user.id } : {},
-      orderBy: { createdAt: "desc" },
-      take: 300,
-      include: { product: true, actor: { select: { name: true } } },
-    }),
+    await orm.public.StockMovement
+      .with((q) =>
+        req.user.role === "VENDOR" ? q.where({ actorId: req.user.id }) : undefined,
+      )
+      .include("product")
+      .include("actor", (a) => a.select("name"))
+      .orderBy((m) => m.createdAt.desc())
+      .limit(300)
+      .all(),
   ),
 );
 router.post("/stock", allow("ADMIN", "VENDOR"), async (req, res) => {
@@ -460,29 +490,33 @@ router.post("/stock", allow("ADMIN", "VENDOR"), async (req, res) => {
   if (!parsed.success)
     return res.status(400).json({ error: parsed.error.issues[0].message });
   try {
-    const movement = await prisma.$transaction(async (tx) => {
-      const p = await tx.product.findFirst({
-        where: { id: parsed.data.productId, ...scoped(req.user), active: true },
-      });
+    const movement = await prisma.transaction(async (tx) => {
+      const p = await tx.orm.public.Product
+        .where({ id: parsed.data.productId, active: true })
+        .with(scopedWith(req.user))
+        .first();
       if (!p)
         throw Object.assign(new Error("Product not found."), { status: 404 });
       if (parsed.data.type === "OUT" && p.stock < parsed.data.quantity)
         throw Object.assign(new Error(`Only ${p.stock} units are available.`), {
           status: 400,
         });
-      await tx.product.update({
-        where: { id: p.id },
-        data: {
-          stock: {
-            [parsed.data.type === "IN" ? "increment" : "decrement"]:
-              parsed.data.quantity,
-          },
-        },
-      });
-      return tx.stockMovement.create({
-        data: { ...parsed.data, actorId: req.user.id },
-        include: { product: true },
-      });
+      await tx.orm.public.Product
+        .where({ id: p.id })
+        .updateFirst((f, { fns }) => ({
+          stock: fns
+            .raw`${f.stock} ${parsed.data.type === "IN" ? "+" : "-"} ${parsed.data.quantity}`
+            .returns("pg/int4@1"),
+        }));
+      return tx.orm.public.StockMovement
+        .include("product")
+        .create({
+          ...(parsed.data.note !== undefined ? { note: parsed.data.note } : {}),
+          type: parsed.data.type,
+          quantity: parsed.data.quantity,
+          productId: parsed.data.productId,
+          actorId: req.user.id,
+        });
     });
     res.status(201).json(movement);
   } catch (e) {
@@ -494,20 +528,24 @@ router.post("/stock", allow("ADMIN", "VENDOR"), async (req, res) => {
 
 router.get("/payments", async (req, res) =>
   res.json(
-    await prisma.payment.findMany({
-      where:
-        req.user.role === "VENDOR" ? { sale: { sellerId: req.user.id } } : {},
-      orderBy: { createdAt: "desc" },
-      take: 300,
-      include: { sale: { include: { customer: true } } },
-    }),
+    await orm.public.Payment
+      .with((q) =>
+        req.user.role === "VENDOR"
+          ? q.where((p) => p.sale.sellerId.eq(req.user.id))
+          : undefined,
+      )
+      .include("sale", (sale) => sale.include("customer"))
+      .orderBy((p) => p.createdAt.desc())
+      .limit(300)
+      .all(),
   ),
 );
 router.get("/notifications", async (req, res) => {
-  const low = await prisma.product.findMany({
-    where: { ...scoped(req.user), active: true },
-    select: { id: true, name: true, stock: true, lowStockAt: true },
-  });
+  const low = await orm.public.Product
+    .where({ active: true })
+    .with(scopedWith(req.user))
+    .select("id", "name", "stock", "lowStockAt")
+    .all();
   res.json(
     low
       .filter((p) => p.stock <= p.lowStockAt)
@@ -541,11 +579,11 @@ router.get("/reports/sales.csv", async (req, res) => {
   res.send(rows.map((r) => r.map(cell).join(",")).join("\r\n"));
 });
 async function salesForReport(user) {
-  return prisma.sale.findMany({
-    where: saleScope(user),
-    include: { customer: true },
-    orderBy: { createdAt: "desc" },
-  });
+  return orm.public.Sale
+    .with(saleScopedWith(user))
+    .include("customer")
+    .orderBy((s) => s.createdAt.desc())
+    .all();
 }
 router.get("/reports/sales.xlsx", async (req, res) => {
   const sales = await salesForReport(req.user);
@@ -643,17 +681,16 @@ router.get("/reports/sales.pdf", async (req, res) => {
 });
 router.get("/users", allow("ADMIN"), async (_req, res) =>
   res.json(
-    await prisma.user.findMany({
-      select: {
-        id: true,
-        name: true,
-        email: true,
-        role: true,
-        active: true,
-        createdAt: true,
-      },
-      orderBy: { createdAt: "desc" },
-    }),
+    await orm.public.User.select(
+      "id",
+      "name",
+      "email",
+      "role",
+      "active",
+      "createdAt",
+    )
+      .orderBy((u) => u.createdAt.desc())
+      .all(),
   ),
 );
 router.post("/users", allow("ADMIN"), async (req, res) => {
@@ -671,13 +708,11 @@ router.post("/users", allow("ADMIN"), async (req, res) => {
   res
     .status(201)
     .json(
-      await prisma.user.create({
-        data: {
-          ...data,
-          email: data.email.toLowerCase(),
-          passwordHash: await bcrypt.hash(password, 12),
-        },
-        select: { id: true, name: true, email: true, role: true, active: true },
+      await orm.public.User.select("id", "name", "email", "role", "active").create({
+        name: data.name,
+        email: data.email.toLowerCase(),
+        role: data.role,
+        passwordHash: await bcrypt.hash(password, 12),
       }),
     );
 });
@@ -691,12 +726,13 @@ router.patch("/users/:id", allow("ADMIN"), async (req, res) => {
     .safeParse(req.body);
   if (!parsed.success)
     return res.status(400).json({ error: "Invalid user update." });
+  const patch = {};
+  if (parsed.data.role !== undefined) patch.role = parsed.data.role;
+  if (parsed.data.active !== undefined) patch.active = parsed.data.active;
   res.json(
-    await prisma.user.update({
-      where: { id: req.params.id },
-      data: parsed.data,
-      select: { id: true, name: true, email: true, role: true, active: true },
-    }),
+    await orm.public.User.select("id", "name", "email", "role", "active")
+      .where({ id: req.params.id })
+      .updateFirst(patch),
   );
 });
 

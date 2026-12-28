@@ -1,5 +1,6 @@
 import jwt from "jsonwebtoken";
-import { prisma } from "../db.js";
+import { orm } from "../db.js";
+import { jwtSecret } from "../config.js";
 
 export async function authenticate(req, res, next) {
   try {
@@ -10,16 +11,14 @@ export async function authenticate(req, res, next) {
       return res
         .status(401)
         .json({ error: "Use a valid Bearer access token." });
-    const claims = jwt.verify(match[1], process.env.JWT_SECRET, {
+    const claims = jwt.verify(match[1], jwtSecret, {
       algorithms: ["HS256"],
       issuer: "stockroom-api",
       audience: "stockroom-client",
     });
     if (typeof claims.sub !== "string" || !claims.sub)
-      return res
-        .status(401)
-        .json({ error: "Your session is invalid or expired." });
-    const user = await prisma.user.findUnique({ where: { id: claims.sub } });
+      return res.status(401).json({ error: "Your session is invalid or expired." });
+    const user = await orm.public.User.first({ id: claims.sub });
     if (!user?.active)
       return res.status(401).json({ error: "Your account is unavailable." });
     req.user = {

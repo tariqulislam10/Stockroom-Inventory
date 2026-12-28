@@ -8,12 +8,32 @@
   ],
   "scripts": {
     "dev": "concurrently -k -n API,WEB -c blue,green \"npm run dev -w server\" \"npm run dev -w client\"",
-    "build": "npm run build -w client",
-    "db:migrate": "npm run db:migrate -w server",
-    "db:deploy": "npm run db:deploy -w server",
+    "build": "npm run build -w server",
     "db:seed": "npm run db:seed -w server"
   },
+  "dependencies": {
+    "@prisma/composer": "0.47.0",
+    "@prisma/composer-prisma-cloud": "0.47.0",
+    "@prisma/orm-framework": "8.0.1",
+    "@prisma/orm-family-sql": "8.0.1",
+    "@prisma/orm-postgres": "8.0.1",
+    "@prisma/orm-target-postgres": "8.0.1",
+    "@prisma/orm-toolchain": "8.0.1",
+    "arktype": "^2.2.3",
+    "effect": "4.2.0",
+    "pg": "^8.22.0",
+    "temporal-polyfill": "^1.0.8",
+    "zod": "^4.4.3"
+  },
   "devDependencies": {
-    "concurrently": "^9.2.5"
+    "@types/pg": "^8.20.0",
+    "concurrently": "^9.2.5",
+    "prisma": "8.0.1"
+  },
+  "overrides": {
+    "@effect/platform-bun": "4.2.0",
+    "@effect/platform-node": "4.2.0",
+    "@effect/platform-node-shared": "4.2.0",
+    "effect": "4.2.0"
   }
 }
