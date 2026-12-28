@@ -1,3 +1,5 @@
-import { PrismaClient } from '@prisma/client';
+import service from "./service.mjs";
 
-export const prisma = new PrismaClient();
+export const { db } = service.load();
+export const prisma = db.client;
+export const orm = prisma.orm;

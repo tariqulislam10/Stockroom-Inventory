@@ -1,38 +1,37 @@
 import "dotenv/config";
 import bcrypt from "bcryptjs";
-import { PrismaClient } from "@prisma/client";
+import postgres, { BigNumber } from "@prisma/orm-postgres/runtime";
+import { contractFromJson } from "@prisma/orm-postgres/static";
+import contractJson from "../src/prisma/contract.json" with { type: "json" };
 
-const prisma = new PrismaClient();
+if (!process.env.DATABASE_URL) throw new Error("Set DATABASE_URL to your PostgreSQL connection string.");
+const db = postgres({ contract: contractFromJson(contractJson), url: process.env.DATABASE_URL });
 const seedPassword = process.env.SEED_PASSWORD || (process.env.NODE_ENV === "production" ? "" : "stockroom123");
 if (seedPassword.length < 12) {
   throw new Error("Set SEED_PASSWORD to at least 12 characters before seeding production accounts.");
 }
 const passwordHash = await bcrypt.hash(seedPassword, 12);
-const admin = await prisma.user.upsert({
-  where: { email: "admin@stockroom.dev" },
-  update: {},
-  create: {
-    name: "Alex Morgan",
-    email: "admin@stockroom.dev",
-    passwordHash,
-    role: "ADMIN",
-  },
-});
-const vendor = await prisma.user.upsert({
-  where: { email: "vendor@stockroom.dev" },
-  update: {},
-  create: {
-    name: "Jordan Lee",
-    email: "vendor@stockroom.dev",
-    passwordHash,
-    role: "VENDOR",
-  },
-});
-const category = await prisma.category.upsert({
-  where: { name_ownerId: { name: "Coffee & Tea", ownerId: vendor.id } },
-  update: {},
-  create: { name: "Coffee & Tea", ownerId: vendor.id },
-});
+const existingAdmin = await db.orm.public.User.where({ email: "admin@stockroom.dev" }).first();
+const admin = existingAdmin ?? (await db.orm.public.User.create({
+  name: "Alex Morgan",
+  email: "admin@stockroom.dev",
+  passwordHash,
+  role: "ADMIN",
+}));
+const existingVendor = await db.orm.public.User.where({ email: "vendor@stockroom.dev" }).first();
+const vendor = existingVendor ?? (await db.orm.public.User.create({
+  name: "Jordan Lee",
+  email: "vendor@stockroom.dev",
+  passwordHash,
+  role: "VENDOR",
+}));
+const existingCategory = await db.orm.public.Category
+  .where({ name: "Coffee & Tea", ownerId: vendor.id })
+  .first();
+const category = existingCategory ?? (await db.orm.public.Category.create({
+  name: "Coffee & Tea",
+  ownerId: vendor.id,
+}));
 const products = [
   {
     name: "House Blend Coffee",
@@ -75,13 +74,18 @@ const products = [
     lowStockAt: 8,
   },
 ];
-for (const product of products)
-  await prisma.product.upsert({
-    where: { sku: product.sku },
-    update: {},
-    create: { ...product, ownerId: vendor.id, categoryId: category.id },
-  });
+for (const product of products) {
+  const existing = await db.orm.public.Product.where({ sku: product.sku }).first();
+  if (!existing)
+    await db.orm.public.Product.create({
+      ...product,
+      price: new BigNumber(product.price),
+      cost: new BigNumber(product.cost),
+      ownerId: vendor.id,
+      categoryId: category.id,
+    });
+}
 console.log(
   `Seeded admin ${admin.email}, vendor ${vendor.email} (password: stockroom123)`,
 );
-await prisma.$disconnect();
+await db.close();
